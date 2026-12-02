@@ -1,6 +1,6 @@
 # kafkaclient
 
-Public Go module providing shared Apache Kafka transport primitives for Wikimedia Enterprise services.
+Public Go module providing shared Apache Kafka transport primitives for services interacting with Kafka.
 
 **Module:** [`github.com/wikimedia-enterprise/kafkaclient`](https://github.com/wikimedia-enterprise/kafkaclient)
 
