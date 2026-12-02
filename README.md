@@ -42,7 +42,7 @@ Pull requests and pushes to `main` run:
 - **lint** — `golangci-lint`
 - **gosec** — `gosec`
 
-These job names are wired as the required status checks for the `main` and `v*` rulesets (see [`.github/rulesets/`](.github/rulesets/)).
+These job names are the required status checks for the repository's `main` and `v*` rulesets (configured in GitHub Settings → Rules → Rulesets).
 
 ## License
 
