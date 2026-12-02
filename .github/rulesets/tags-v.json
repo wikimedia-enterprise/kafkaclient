@@ -1,0 +1,32 @@
+{
+  "name": "v*",
+  "target": "tag",
+  "enforcement": "active",
+  "conditions": {
+    "ref_name": {
+      "include": ["refs/tags/v*"],
+      "exclude": []
+    }
+  },
+  "rules": [
+    {
+      "type": "deletion"
+    },
+    {
+      "type": "update"
+    },
+    {
+      "type": "required_status_checks",
+      "parameters": {
+        "strict_required_status_checks_policy": false,
+        "do_not_enforce_on_create": false,
+        "required_status_checks": [
+          { "context": "test" },
+          { "context": "lint" },
+          { "context": "gosec" }
+        ]
+      }
+    }
+  ],
+  "bypass_actors": []
+}

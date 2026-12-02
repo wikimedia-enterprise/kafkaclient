@@ -1,0 +1,12 @@
+version: "2"
+
+run:
+  relative-path-mode: gitroot
+  timeout: 10m
+
+linters:
+  exclusions:
+    rules:
+      - path: '_test.go$'
+        linters:
+          - errcheck
