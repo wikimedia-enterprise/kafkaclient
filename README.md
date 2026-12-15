@@ -19,6 +19,31 @@ This repository currently contains the multi-package module scaffold, CI workflo
 | `kafkaprom`       | `/kafkaprom`       | Optional Prometheus `Hooks`                                                                                                                                           |
 | `kafkaclienttest` | `/kafkaclienttest` | In-memory topics and fakes for unit tests                                                                                                                             |
 
+## kafkahealth: reachability check
+
+`kafkahealth.ReachabilityCheck` checks that a consumer can reach Kafka, authenticate, and read its topics. For each topic it queries the watermark offsets of several partitions, then passes the topic if enough of them answer.
+
+`ReachabilityCheck` has `Check(ctx) error`, `Name() string` and `Type() string`, so it satisfies `health-checker`'s `HealthChecker` interface without importing it.
+
+### Usage
+
+```go
+check, err := kafkahealth.NewReachabilityCheck(consumer, kafkahealth.Config{
+	Topics:                []string{"orders", "events"},
+	PartitionSelection:    kafkahealth.AssignedThenSample,
+	MaxPartitionsPerTopic: 3,
+	QuorumPerTopic:        1,
+	SampleSeed:            os.Getenv("POD_NAME"),
+})
+if err != nil {
+	return err
+}
+
+// With hellofresh/health-go:
+err = h.Register(health.Config{Name: check.Name(), Check: check.Check})
+```
+
+
 ## Requirements
 
 - Go 1.25+
