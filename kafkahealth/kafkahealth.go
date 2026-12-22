@@ -1,3 +1,3 @@
-// Package kafkahealth provides Kafka-oriented health checks.
-// Intended to host checks previously living in health-checker.
+// Package kafkahealth provides Kafka consumer health checks, including
+// quorum-based reachability and progress-based liveness probes.
 package kafkahealth
