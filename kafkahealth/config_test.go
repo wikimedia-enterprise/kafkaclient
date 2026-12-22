@@ -23,6 +23,12 @@ func TestConsumerCheckConfigWithDefaults(t *testing.T) {
 	if got.RequestTimeout != DefaultRequestTimeout {
 		t.Errorf("RequestTimeout = %s, want %s", got.RequestTimeout, DefaultRequestTimeout)
 	}
+	if got.MinStalledChecks != DefaultMinStalledChecks {
+		t.Errorf("MinStalledChecks = %d, want %d", got.MinStalledChecks, DefaultMinStalledChecks)
+	}
+	if got.RebalanceTimeout != DefaultRebalanceTimeout {
+		t.Errorf("RebalanceTimeout = %s, want %s", got.RebalanceTimeout, DefaultRebalanceTimeout)
+	}
 	if got.MaxPartitionsPerTopic != 0 {
 		t.Errorf("MaxPartitionsPerTopic = %d, want 0 (no limit)", got.MaxPartitionsPerTopic)
 	}
@@ -33,6 +39,9 @@ func TestConsumerCheckConfigWithDefaults(t *testing.T) {
 	// A probe is enabled only on purpose. WithDefaults does not enable a probe.
 	if (ConsumerCheckConfig{}).WithDefaults().ReadAccessProbe {
 		t.Error("WithDefaults enabled ReadAccessProbe, want it unchanged")
+	}
+	if (ConsumerCheckConfig{}).WithDefaults().MaxLag != 0 {
+		t.Error("WithDefaults changed MaxLag, want 0")
 	}
 }
 
@@ -48,12 +57,18 @@ func TestConsumerCheckConfigWithDefaultsKeepsExplicitValues(t *testing.T) {
 		QuorumPerTopic:        2,
 		SampleSeed:            "pod-1",
 		RequestTimeout:        3 * time.Second,
+		MaxLag:                100,
+		MinStalledChecks:      3,
+		RebalanceGracePeriod:  15 * time.Second,
+		RebalanceTimeout:      5 * time.Minute,
 	}
 	got := in.WithDefaults()
 
 	if got.Name != in.Name || got.PartitionSelection != in.PartitionSelection ||
 		got.MaxPartitionsPerTopic != in.MaxPartitionsPerTopic || got.QuorumPerTopic != in.QuorumPerTopic ||
-		got.SampleSeed != in.SampleSeed || got.RequestTimeout != in.RequestTimeout {
+		got.SampleSeed != in.SampleSeed || got.RequestTimeout != in.RequestTimeout ||
+		got.MaxLag != in.MaxLag || got.MinStalledChecks != in.MinStalledChecks ||
+		got.RebalanceGracePeriod != in.RebalanceGracePeriod || got.RebalanceTimeout != in.RebalanceTimeout {
 		t.Errorf("WithDefaults changed explicit values: got %+v, want %+v", got, in)
 	}
 }
@@ -183,6 +198,41 @@ func TestConsumerCheckConfigValidate(t *testing.T) {
 			name:    "negative request timeout",
 			cfg:     ConsumerCheckConfig{ReadAccessProbe: true, Topics: []string{"a"}, RequestTimeout: -time.Second},
 			wantErr: []string{"request timeout", "negative"},
+		},
+		{
+			name: "max lag alone enables progress probe",
+			cfg:  ConsumerCheckConfig{Topics: []string{"a"}, MaxLag: 100},
+		},
+		{
+			name: "both read access and max lag enabled",
+			cfg: ConsumerCheckConfig{
+				ReadAccessProbe:      true,
+				Topics:               []string{"a"},
+				MaxLag:               100,
+				MinStalledChecks:     3,
+				RebalanceGracePeriod: 10 * time.Second,
+				RebalanceTimeout:     time.Minute,
+			},
+		},
+		{
+			name:    "negative max lag",
+			cfg:     ConsumerCheckConfig{ReadAccessProbe: true, Topics: []string{"a"}, MaxLag: -1},
+			wantErr: []string{"max lag", "negative"},
+		},
+		{
+			name:    "negative min stalled checks",
+			cfg:     ConsumerCheckConfig{Topics: []string{"a"}, MaxLag: 10, MinStalledChecks: -1},
+			wantErr: []string{"min stalled checks", "negative"},
+		},
+		{
+			name:    "negative rebalance grace period",
+			cfg:     ConsumerCheckConfig{Topics: []string{"a"}, MaxLag: 10, RebalanceGracePeriod: -time.Second},
+			wantErr: []string{"rebalance grace period", "negative"},
+		},
+		{
+			name:    "negative rebalance timeout",
+			cfg:     ConsumerCheckConfig{Topics: []string{"a"}, MaxLag: 10, RebalanceTimeout: -time.Second},
+			wantErr: []string{"rebalance timeout", "negative"},
 		},
 		{
 			name: "all errors are returned",

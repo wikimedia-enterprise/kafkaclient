@@ -22,23 +22,46 @@ type WatermarkQuery struct {
 	TimeoutMs int
 }
 
+type partitionKey struct {
+	topic     string
+	partition int32
+}
+
+type partitionOffsets struct {
+	position  kafkaclient.Offset
+	committed kafkaclient.Offset
+}
+
+type partitionWatermarks struct {
+	low  int64
+	high int64
+}
+
 // FakeConsumer is an in-memory consumer for health check tests.
 type FakeConsumer struct {
-	mu            sync.Mutex
-	assignment    []kafkaclient.TopicPartition
-	assignmentErr error
-	topics        map[string]int32
-	metadataErr   error
-	partitionErrs map[string]map[int32]error
-	queryDelay    time.Duration
-	queries       []WatermarkQuery
-	metadataCalls int
+	mu             sync.Mutex
+	assignment     []kafkaclient.TopicPartition
+	assignmentErr  error
+	topics         map[string]int32
+	metadataErr    error
+	partitionErrs  map[string]map[int32]error
+	offsets        map[partitionKey]partitionOffsets
+	watermarks     map[partitionKey]partitionWatermarks
+	positionErr    error
+	committedErr   error
+	emptyPosition  bool
+	emptyCommitted bool
+	queryDelay     time.Duration
+	queries        []WatermarkQuery
+	metadataCalls  int
 }
 
 func NewFakeConsumer() *FakeConsumer {
 	return &FakeConsumer{
 		topics:        make(map[string]int32),
 		partitionErrs: make(map[string]map[int32]error),
+		offsets:       make(map[partitionKey]partitionOffsets),
+		watermarks:    make(map[partitionKey]partitionWatermarks),
 	}
 }
 
@@ -101,6 +124,56 @@ func (f *FakeConsumer) SetQueryDelay(d time.Duration) {
 	f.queryDelay = d
 }
 
+// SetPartitionOffsets configures the position and committed offsets returned
+// by Position and Committed for a partition.
+func (f *FakeConsumer) SetPartitionOffsets(topic string, partition int32, position, committed kafkaclient.Offset) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.offsets[partitionKey{topic: topic, partition: partition}] = partitionOffsets{
+		position:  position,
+		committed: committed,
+	}
+}
+
+// SetPartitionWatermarks configures the low and high watermarks returned by
+// QueryWatermarkOffsets for a partition.
+func (f *FakeConsumer) SetPartitionWatermarks(topic string, partition int32, low, high int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.watermarks[partitionKey{topic: topic, partition: partition}] = partitionWatermarks{
+		low:  low,
+		high: high,
+	}
+}
+
+// SetPositionError makes Position return err. A nil err removes the error.
+func (f *FakeConsumer) SetPositionError(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.positionErr = err
+}
+
+// SetCommittedError makes Committed return err. A nil err removes the error.
+func (f *FakeConsumer) SetCommittedError(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.committedErr = err
+}
+
+// SetEmptyPosition makes Position return an empty slice when empty is true.
+func (f *FakeConsumer) SetEmptyPosition(empty bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.emptyPosition = empty
+}
+
+// SetEmptyCommitted makes Committed return an empty slice when empty is true.
+func (f *FakeConsumer) SetEmptyCommitted(empty bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.emptyCommitted = empty
+}
+
 // Queries returns the watermark queries in topic and partition order.
 func (f *FakeConsumer) Queries() []WatermarkQuery {
 	f.mu.Lock()
@@ -158,12 +231,65 @@ func (f *FakeConsumer) GetMetadata(topic *string, allTopics bool, _ int) (*kafka
 	return md, nil
 }
 
+// Position returns the configured consumer position for each requested partition.
+func (f *FakeConsumer) Position(parts []kafkaclient.TopicPartition) ([]kafkaclient.TopicPartition, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.positionErr != nil {
+		return nil, f.positionErr
+	}
+	if f.emptyPosition {
+		return nil, nil
+	}
+	out := make([]kafkaclient.TopicPartition, 0, len(parts))
+	for _, p := range parts {
+		var topic string
+		if p.Topic != nil {
+			topic = *p.Topic
+		}
+		off := f.offsets[partitionKey{topic: topic, partition: p.Partition}]
+		out = append(out, kafkaclient.TopicPartition{
+			Topic:     p.Topic,
+			Partition: p.Partition,
+			Offset:    off.position,
+		})
+	}
+	return out, nil
+}
+
+// Committed returns the configured committed offset for each requested partition.
+func (f *FakeConsumer) Committed(parts []kafkaclient.TopicPartition, _ int) ([]kafkaclient.TopicPartition, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.committedErr != nil {
+		return nil, f.committedErr
+	}
+	if f.emptyCommitted {
+		return nil, nil
+	}
+	out := make([]kafkaclient.TopicPartition, 0, len(parts))
+	for _, p := range parts {
+		var topic string
+		if p.Topic != nil {
+			topic = *p.Topic
+		}
+		off := f.offsets[partitionKey{topic: topic, partition: p.Partition}]
+		out = append(out, kafkaclient.TopicPartition{
+			Topic:     p.Topic,
+			Partition: p.Partition,
+			Offset:    off.committed,
+		})
+	}
+	return out, nil
+}
+
 // QueryWatermarkOffsets records the query and returns the result for the partition.
 func (f *FakeConsumer) QueryWatermarkOffsets(topic string, partition int32, timeoutMs int) (int64, int64, error) {
 	f.mu.Lock()
 	f.queries = append(f.queries, WatermarkQuery{Topic: topic, Partition: partition, TimeoutMs: timeoutMs})
 	delay := f.queryDelay
 	err := f.partitionErrs[topic][partition]
+	wm := f.watermarks[partitionKey{topic: topic, partition: partition}]
 	f.mu.Unlock()
 
 	if delay > 0 {
@@ -174,5 +300,8 @@ func (f *FakeConsumer) QueryWatermarkOffsets(topic string, partition int32, time
 		}
 		time.Sleep(delay)
 	}
-	return 0, 0, err
+	if err != nil {
+		return 0, 0, err
+	}
+	return wm.low, wm.high, nil
 }

@@ -15,6 +15,8 @@ import (
 // ConsumerClient is the part of a Kafka consumer that the consumer check uses.
 type ConsumerClient interface {
 	Assignment() ([]kafkaclient.TopicPartition, error)
+	Position(parts []kafkaclient.TopicPartition) ([]kafkaclient.TopicPartition, error)
+	Committed(parts []kafkaclient.TopicPartition, timeoutMs int) ([]kafkaclient.TopicPartition, error)
 	GetMetadata(topic *string, allTopics bool, timeoutMs int) (*kafkaclient.Metadata, error)
 	QueryWatermarkOffsets(topic string, partition int32, timeoutMs int) (low, high int64, err error)
 }
@@ -26,20 +28,46 @@ const maxConcurrentQueries = 8
 const checkType = "kafka"
 
 // ConsumerCheck examines the health of a Kafka consumer.
+//
+// ConsumerCheck satisfies health-checker's HealthChecker interface (Check, Name,
+// Type) and subscriber's RebalanceListener interface (OnAssigned, OnRevoked)
+// without importing either package.
 type ConsumerCheck struct {
 	cfg      ConsumerCheckConfig
 	consumer ConsumerClient
+	store    *ConsumerOffsetStore
+
+	mu                 sync.Mutex
+	rebalancing        bool
+	rebalanceStartedAt time.Time
+	stabilizeUntil     time.Time
+
+	now func() time.Time
 }
 
-// NewConsumerCheck makes a ConsumerCheck.
+// NewConsumerCheck makes a ConsumerCheck backed by a new ConsumerOffsetStore.
 func NewConsumerCheck(consumer ConsumerClient, cfg ConsumerCheckConfig) (*ConsumerCheck, error) {
+	return NewConsumerCheckWithStore(consumer, cfg, NewConsumerOffsetStore())
+}
+
+// NewConsumerCheckWithStore makes a ConsumerCheck using the provided
+// ConsumerOffsetStore so callers can reuse or inspect per-partition offset state.
+func NewConsumerCheckWithStore(consumer ConsumerClient, cfg ConsumerCheckConfig, store *ConsumerOffsetStore) (*ConsumerCheck, error) {
 	if consumer == nil {
 		return nil, errors.New("kafkahealth: consumer is nil")
 	}
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("kafkahealth: config is not valid: %w", err)
 	}
-	return &ConsumerCheck{cfg: cfg.WithDefaults(), consumer: consumer}, nil
+	if store == nil {
+		store = NewConsumerOffsetStore()
+	}
+	return &ConsumerCheck{
+		cfg:      cfg.WithDefaults(),
+		consumer: consumer,
+		store:    store,
+		now:      time.Now,
+	}, nil
 }
 
 // Name returns the name of the check.
@@ -53,10 +81,25 @@ func (c *ConsumerCheck) Check(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return cancelled(err)
 	}
-	if !c.cfg.ReadAccessProbe {
+	if c.isSuppressed() {
 		return nil
 	}
-	return c.checkReadAccess(ctx)
+
+	var errs []error
+	if c.cfg.ReadAccessProbe {
+		if err := c.checkReadAccess(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if c.cfg.MaxLag > 0 {
+		if err := ctx.Err(); err != nil {
+			return cancelled(err)
+		}
+		if err := c.checkProgress(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // checkReadAccess runs the read access probe.
