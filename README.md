@@ -39,7 +39,34 @@ if err != nil {
 	return err
 }
 
-// With hellofresh/health-go:
+// With health-go:
+err = h.Register(health.Config{Name: check.Name(), Check: check.Check})
+```
+
+## kafkahealth: progress-based liveness check
+
+Setting `MaxLag > 0` on `kafkahealth.ConsumerCheckConfig` enables progress-based liveness checks across every assigned partition. A partition returns `*kafkahealth.PartitionStalledError` only when `lag > MaxLag` (`high watermark - committed offset`, falling back to `position` then `low watermark`) and neither `position` nor `committed` advances for `MinStalledChecks` consecutive checks. Idle consumers and bulk ingestion with active progress stay healthy.
+
+Wire rebalance events via `OnRevoked`/`OnAssigned` or `ProcessRebalance` to clear revoked partition state and suppress failures during active rebalances (bounded by `RebalanceTimeout`) and `RebalanceGracePeriod`. Use `NewConsumerCheckWithStore` to reuse an existing `ConsumerOffsetStore`.
+
+```go
+check, err := kafkahealth.NewConsumerCheck(consumer, kafkahealth.ConsumerCheckConfig{
+	Name:                 "orders-consumer-liveness",
+	Topics:               []string{"orders", "events"},
+	MaxLag:               1000,
+	MinStalledChecks:     2,
+	RebalanceGracePeriod: 30 * time.Second,
+})
+if err != nil {
+	return err
+}
+
+err = consumer.SubscribeTopics([]string{"orders", "events"}, func(c *kafka.Consumer, ev kafka.Event) error {
+	check.ProcessRebalance(ctx, ev)
+	return nil
+})
+
+// Register with health-checker:
 err = h.Register(health.Config{Name: check.Name(), Check: check.Check})
 ```
 

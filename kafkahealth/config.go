@@ -31,30 +31,10 @@ const (
 )
 
 // ConsumerCheckConfig holds the settings for the Kafka consumer check.
-//
-// Progress-based liveness semantics (when MaxLag > 0):
-//   - For each assigned partition, lag is computed as (high watermark - committed
-//     offset), clamped at 0. When the committed offset is unset (OffsetInvalid),
-//     lag falls back to position if valid, otherwise to the low watermark.
-//   - A partition is healthy on its first observation (baseline), whenever either
-//     consumer position or committed offset advances since the previous check
-//     (forward progress, e.g. bulk ingestion catching up), or whenever
-//     lag <= MaxLag (idle or caught-up consumer).
-//   - A partition fails only when lag > MaxLag AND neither position nor committed
-//     offset advances for at least MinStalledChecks consecutive checks.
-//   - When MaxLag == 0, lag and forward-progress enforcement are disabled.
-//
-// Rebalance awareness:
-//   - Call OnRevoked / OnAssigned (or ProcessRebalance from a confluent-kafka-go
-//     RebalanceCb) when consumer group rebalances occur.
-//   - Health failures are suppressed while a rebalance is in progress (bounded
-//     by RebalanceTimeout) and during RebalanceGracePeriod after assignment,
-//     resuming with a fresh baseline once consumption stabilizes.
 type ConsumerCheckConfig struct {
-	// Name is the name of the health check.
 	Name string
 
-	// Topics is the list of topics to examine. It must not be empty.
+	// Topics must not be empty.
 	Topics []string
 
 	// ReadAccessProbe enables the read access probe.
@@ -78,26 +58,16 @@ type ConsumerCheckConfig struct {
 	// RequestTimeout is the maximum time for one request to the cluster.
 	RequestTimeout time.Duration
 
-	// MaxLag enables progress-based liveness checks when > 0. It is the
-	// maximum unread backlog (high watermark - committed offset) tolerated
-	// when offsets are not advancing. 0 disables lag/progress checks;
-	// negative values are rejected.
+	// MaxLag enables progress-based liveness checks when > 0 (0 disables them).
 	MaxLag int64
 
-	// MinStalledChecks is the number of consecutive stalled checks (after the
-	// baseline check) with lag > MaxLag and no forward progress required before
-	// reporting a partition unhealthy. Defaults to DefaultMinStalledChecks (1).
+	// MinStalledChecks is the consecutive stalled checks required before failing.
 	MinStalledChecks int
 
-	// RebalanceGracePeriod is the stabilization window after OnAssigned during
-	// which health failures are suppressed while consumption resumes.
-	// Defaults to 0 (suppression ends at OnAssigned, and the next check
-	// captures a fresh baseline).
+	// RebalanceGracePeriod suppresses failures after OnAssigned while consumption stabilizes.
 	RebalanceGracePeriod time.Duration
 
-	// RebalanceTimeout caps how long an active rebalance (OnRevoked without a
-	// matching OnAssigned) suppresses health checks. Defaults to
-	// DefaultRebalanceTimeout (2m).
+	// RebalanceTimeout caps how long an active rebalance suppresses health checks.
 	RebalanceTimeout time.Duration
 }
 

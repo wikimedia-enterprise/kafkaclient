@@ -94,8 +94,7 @@ func (c *ConsumerCheck) isSuppressed() bool {
 		if now.Sub(c.rebalanceStartedAt) < c.cfg.RebalanceTimeout {
 			return true
 		}
-		// Rebalance exceeded RebalanceTimeout (for example a cooperative
-		// revoke-only rebalance or a stuck group); resume normal checks.
+		// Rebalance exceeded RebalanceTimeout; resume normal checks.
 		c.rebalancing = false
 		c.rebalanceStartedAt = time.Time{}
 	}
@@ -151,7 +150,7 @@ func (c *ConsumerCheck) checkProgress(ctx context.Context) error {
 		c.store.PruneTopic(topic, active)
 
 		if err := c.checkTopicProgress(ctx, topic, tps); err != nil {
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			if isContextErr(err) {
 				return err
 			}
 			errs = append(errs, err)
@@ -192,7 +191,7 @@ func (c *ConsumerCheck) checkTopicProgress(ctx context.Context, topic string, tp
 			return cancelled(err)
 		}
 		if err := c.checkPartitionProgress(ctx, topic, tp.Partition, posByPart, commitByPart); err != nil {
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			if isContextErr(err) {
 				return err
 			}
 			errs = append(errs, err)
@@ -212,34 +211,18 @@ func (c *ConsumerCheck) checkPartitionProgress(
 ) error {
 	posTP, ok := posByPart[partition]
 	if !ok {
-		return fmt.Errorf("topic %q: %w", topic, &PartitionError{
-			Topic:     topic,
-			Partition: partition,
-			Err:       errors.New("missing position response"),
-		})
+		return partitionErr(topic, partition, errors.New("missing position response"))
 	}
 	if posTP.Error != nil {
-		return fmt.Errorf("topic %q: %w", topic, &PartitionError{
-			Topic:     topic,
-			Partition: partition,
-			Err:       fmt.Errorf("position: %w", posTP.Error),
-		})
+		return partitionErr(topic, partition, fmt.Errorf("position: %w", posTP.Error))
 	}
 
 	commitTP, ok := commitByPart[partition]
 	if !ok {
-		return fmt.Errorf("topic %q: %w", topic, &PartitionError{
-			Topic:     topic,
-			Partition: partition,
-			Err:       errors.New("missing committed offset response"),
-		})
+		return partitionErr(topic, partition, errors.New("missing committed offset response"))
 	}
 	if commitTP.Error != nil {
-		return fmt.Errorf("topic %q: %w", topic, &PartitionError{
-			Topic:     topic,
-			Partition: partition,
-			Err:       fmt.Errorf("committed: %w", commitTP.Error),
-		})
+		return partitionErr(topic, partition, fmt.Errorf("committed: %w", commitTP.Error))
 	}
 
 	low, high, err := c.consumer.QueryWatermarkOffsets(topic, partition, c.timeoutMs(ctx))
@@ -247,11 +230,7 @@ func (c *ConsumerCheck) checkPartitionProgress(
 		if ctxErr := contextErr(ctx); ctxErr != nil {
 			return cancelled(ctxErr)
 		}
-		return fmt.Errorf("topic %q: %w", topic, &PartitionError{
-			Topic:     topic,
-			Partition: partition,
-			Err:       fmt.Errorf("query watermarks: %w", err),
-		})
+		return partitionErr(topic, partition, fmt.Errorf("query watermarks: %w", err))
 	}
 	if ctxErr := contextErr(ctx); ctxErr != nil {
 		return cancelled(ctxErr)
@@ -259,6 +238,18 @@ func (c *ConsumerCheck) checkPartitionProgress(
 
 	lag := computeLag(low, high, posTP.Offset, commitTP.Offset)
 	return c.evaluateOffsets(topic, partition, posTP.Offset, commitTP.Offset, lag)
+}
+
+func partitionErr(topic string, partition int32, err error) error {
+	return fmt.Errorf("topic %q: %w", topic, &PartitionError{
+		Topic:     topic,
+		Partition: partition,
+		Err:       err,
+	})
+}
+
+func isContextErr(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
 // indexByPartition maps TopicPartitions by partition ID.
@@ -272,8 +263,7 @@ func indexByPartition(tps []kafkaclient.TopicPartition) map[int32]kafkaclient.To
 
 // computeLag returns unread backlog for a partition.
 //
-// Normally lag = high - committed. When committed is unset/invalid (for example
-// OffsetInvalid on a brand-new consumer group before the first commit), it
+// Normally lag = high - committed. When committed is unset/invalid, it
 // falls back to position if valid, otherwise to low watermark so empty
 // partitions report 0 lag instead of bogus negative-offset arithmetic.
 func computeLag(low, high int64, position, committed kafkaclient.Offset) int64 {
@@ -298,23 +288,10 @@ func computeLag(low, high int64, position, committed kafkaclient.Offset) int64 {
 // lack of forward progress across consecutive checks.
 func (c *ConsumerCheck) evaluateOffsets(topic string, partition int32, position, commit kafkaclient.Offset, lag int64) error {
 	next := c.store.UpdateState(topic, partition, func(prev PartitionState, exists bool) PartitionState {
-		// First observation: record baseline and stay healthy.
-		if !exists {
-			return PartitionState{Position: position, Commit: commit, StalledChecks: 0}
+		// Healthy on baseline, forward progress, or backlog within MaxLag.
+		if !exists || position > prev.Position || commit > prev.Commit || lag <= c.cfg.MaxLag {
+			return PartitionState{Position: position, Commit: commit}
 		}
-
-		// Forward progress detected (either position or committed offset advanced):
-		// consumer is healthy even if backlog exceeds MaxLag (e.g. bulk ingestion).
-		if position > prev.Position || commit > prev.Commit {
-			return PartitionState{Position: position, Commit: commit, StalledChecks: 0}
-		}
-
-		// Backlog is within MaxLag (e.g. idle consumer or caught up): healthy.
-		if lag <= c.cfg.MaxLag {
-			return PartitionState{Position: position, Commit: commit, StalledChecks: 0}
-		}
-
-		// Backlog exceeds MaxLag AND neither position nor committed offset advanced.
 		return PartitionState{
 			Position:      position,
 			Commit:        commit,
