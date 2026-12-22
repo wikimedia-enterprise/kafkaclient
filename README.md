@@ -21,16 +21,16 @@ This repository currently contains the multi-package module scaffold, CI workflo
 
 ## kafkahealth: reachability check
 
-`kafkahealth.ReachabilityCheck` checks that a consumer can reach Kafka, authenticate, and read its topics. For each topic it queries the watermark offsets of several partitions, then passes the topic if enough of them answer.
+`kafkahealth.ConsumerCheck` with `ReadAccessProbe: true` checks that a consumer can reach Kafka, authenticate, and read its topics. For each topic it queries the watermark offsets of assigned partitions (falling back to a deterministic sample from cluster metadata when a topic has no assigned partitions), and passes the topic if enough partitions answer.
 
-`ReachabilityCheck` has `Check(ctx) error`, `Name() string` and `Type() string`, so it satisfies `health-checker`'s `HealthChecker` interface without importing it.
+`ConsumerCheck` has `Check(ctx) error`, `Name() string`, and `Type() string`, so it satisfies `health-checker`'s `HealthChecker` interface without importing it.
 
 ### Usage
 
 ```go
-check, err := kafkahealth.NewReachabilityCheck(consumer, kafkahealth.Config{
+check, err := kafkahealth.NewConsumerCheck(consumer, kafkahealth.ConsumerCheckConfig{
 	Topics:                []string{"orders", "events"},
-	PartitionSelection:    kafkahealth.AssignedThenSample,
+	ReadAccessProbe:       true,
 	MaxPartitionsPerTopic: 3,
 	QuorumPerTopic:        1,
 	SampleSeed:            os.Getenv("POD_NAME"),

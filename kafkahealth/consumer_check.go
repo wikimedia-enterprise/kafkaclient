@@ -118,20 +118,17 @@ func (c *ConsumerCheck) checkReadAccess(ctx context.Context) error {
 }
 
 // selectPartitions returns the partitions to query for each topic.
+// It uses assigned partitions when present and falls back to cluster metadata
+// for topics without assigned partitions.
 func (c *ConsumerCheck) selectPartitions(ctx context.Context) (map[string][]int32, []error, error) {
-	mode := c.cfg.PartitionSelection
+	assignments, err := c.consumer.Assignment()
+	if err != nil {
+		return nil, nil, fmt.Errorf("kafka consumer check: get assignment: %w", err)
+	}
+	assigned := groupByTopic(assignments, c.cfg.Topics)
 
-	var assigned map[string][]kafkaclient.TopicPartition
-	if mode != Sample {
-		assignments, err := c.consumer.Assignment()
-		if err != nil {
-			return nil, nil, fmt.Errorf("kafka consumer check: get assignment: %w", err)
-		}
-		assigned = groupByTopic(assignments, c.cfg.Topics)
-
-		if mode == AssignedOnly && len(assigned) == 0 && c.cfg.RequireAssignment {
-			return nil, nil, fmt.Errorf("kafka consumer check: no partitions assigned for topics %q", c.cfg.Topics)
-		}
+	if len(assigned) == 0 && c.cfg.RequireAssignment {
+		return nil, nil, fmt.Errorf("kafka consumer check: no partitions assigned for topics %q", c.cfg.Topics)
 	}
 
 	topics := slices.Clone(c.cfg.Topics)
@@ -141,14 +138,9 @@ func (c *ConsumerCheck) selectPartitions(ctx context.Context) (map[string][]int3
 	var topicErrs []error
 	for _, topic := range topics {
 		var candidates []int32
-		switch tps, ok := assigned[topic]; {
-		case ok:
+		if tps, ok := assigned[topic]; ok {
 			candidates = partitionIDs(tps)
-		case mode == AssignedOnly:
-			// The consumer has no partitions of this topic. This is normal during
-			// a rebalance, or when other group members have all its partitions.
-			continue
-		default:
+		} else {
 			if err := ctx.Err(); err != nil {
 				return nil, nil, cancelled(err)
 			}

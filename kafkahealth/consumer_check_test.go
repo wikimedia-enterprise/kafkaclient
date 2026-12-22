@@ -107,31 +107,10 @@ func TestConsumerCheck(t *testing.T) {
 			wantQueries: map[string][]int32{"orders": {0}},
 		},
 		{
-			name:        "empty assignment is healthy",
-			cfg:         ConsumerCheckConfig{ReadAccessProbe: true, Topics: []string{"orders"}},
-			setup:       func(*kafkaclienttest.FakeConsumer) {},
-			wantQueries: map[string][]int32{},
-		},
-		{
 			name:    "empty assignment fails with RequireAssignment",
 			cfg:     ConsumerCheckConfig{ReadAccessProbe: true, Topics: []string{"orders"}, RequireAssignment: true},
 			setup:   func(*kafkaclienttest.FakeConsumer) {},
 			wantErr: []string{"no partitions assigned", "orders"},
-		},
-		{
-			name:        "assignment for other topics only is healthy",
-			cfg:         ConsumerCheckConfig{ReadAccessProbe: true, Topics: []string{"orders"}},
-			setup:       func(f *kafkaclienttest.FakeConsumer) { f.AddAssignment("other", 0) },
-			wantQueries: map[string][]int32{},
-		},
-		{
-			name: "topic without assignment is skipped in assigned only",
-			cfg:  ConsumerCheckConfig{ReadAccessProbe: true, Topics: []string{"a", "b"}},
-			setup: func(f *kafkaclienttest.FakeConsumer) {
-				f.AddAssignment("a", 0)
-				f.AddTopic("b", 4)
-			},
-			wantQueries: map[string][]int32{"a": {0}},
 		},
 		{
 			name:    "assignment error",
@@ -148,11 +127,10 @@ func TestConsumerCheck(t *testing.T) {
 			wantQueryCount: map[string]int{"orders": 3},
 		},
 		{
-			name: "sample mode with no assignment uses metadata",
+			name: "no assignment falls back to metadata sample",
 			cfg: ConsumerCheckConfig{
 				ReadAccessProbe:       true,
 				Topics:                []string{"orders"},
-				PartitionSelection:    Sample,
 				SampleSeed:            "pod-0",
 				MaxPartitionsPerTopic: 3,
 			},
@@ -160,35 +138,28 @@ func TestConsumerCheck(t *testing.T) {
 			wantQueryCount: map[string]int{"orders": 3},
 		},
 		{
-			name:  "sample mode ignores the assignment",
-			cfg:   ConsumerCheckConfig{ReadAccessProbe: true, Topics: []string{"orders"}, PartitionSelection: Sample, SampleSeed: "pod-0"},
-			setup: func(f *kafkaclienttest.FakeConsumer) { f.AddAssignment("orders", 7); f.AddTopic("orders", 4) },
-			// MaxPartitionsPerTopic is 0, thus all partitions in the metadata.
-			wantQueries: map[string][]int32{"orders": {0, 1, 2, 3}},
-		},
-		{
-			name: "sample mode with partition 0 down",
-			cfg:  ConsumerCheckConfig{ReadAccessProbe: true, Topics: []string{"orders"}, PartitionSelection: Sample, SampleSeed: "pod-0"},
+			name: "metadata fallback with partition 0 down",
+			cfg:  ConsumerCheckConfig{ReadAccessProbe: true, Topics: []string{"orders"}, SampleSeed: "pod-0"},
 			setup: func(f *kafkaclienttest.FakeConsumer) {
 				f.AddTopic("orders", 3)
 				f.SetPartitionError("orders", 0, errBroker)
 			},
 		},
 		{
-			name:    "sample mode with topic not in metadata",
-			cfg:     ConsumerCheckConfig{ReadAccessProbe: true, Topics: []string{"orders"}, PartitionSelection: Sample, SampleSeed: "pod-0"},
+			name:    "metadata fallback with topic not in metadata",
+			cfg:     ConsumerCheckConfig{ReadAccessProbe: true, Topics: []string{"orders"}, SampleSeed: "pod-0"},
 			setup:   func(*kafkaclienttest.FakeConsumer) {},
 			wantErr: []string{`topic "orders"`, "not in metadata"},
 		},
 		{
-			name:    "sample mode with metadata error",
-			cfg:     ConsumerCheckConfig{ReadAccessProbe: true, Topics: []string{"orders"}, PartitionSelection: Sample, SampleSeed: "pod-0"},
+			name:    "metadata fallback with metadata error",
+			cfg:     ConsumerCheckConfig{ReadAccessProbe: true, Topics: []string{"orders"}, SampleSeed: "pod-0"},
 			setup:   func(f *kafkaclienttest.FakeConsumer) { f.SetMetadataError(errBroker) },
 			wantErr: []string{`topic "orders"`, "get metadata", "broker down"},
 		},
 		{
-			name: "sample mode: one topic missing, other topic still checked",
-			cfg:  ConsumerCheckConfig{ReadAccessProbe: true, Topics: []string{"a", "b"}, PartitionSelection: Sample, SampleSeed: "pod-0"},
+			name: "metadata fallback: one topic missing, other topic still checked",
+			cfg:  ConsumerCheckConfig{ReadAccessProbe: true, Topics: []string{"a", "b"}, SampleSeed: "pod-0"},
 			setup: func(f *kafkaclienttest.FakeConsumer) {
 				f.AddTopic("b", 2)
 			},
@@ -196,8 +167,8 @@ func TestConsumerCheck(t *testing.T) {
 			wantQueries: map[string][]int32{"b": {0, 1}},
 		},
 		{
-			name: "assigned then sample falls back for a topic without assignment",
-			cfg:  ConsumerCheckConfig{ReadAccessProbe: true, Topics: []string{"a", "b"}, PartitionSelection: AssignedThenSample, SampleSeed: "pod-0"},
+			name: "uses assigned partitions and falls back to metadata for unassigned topic",
+			cfg:  ConsumerCheckConfig{ReadAccessProbe: true, Topics: []string{"a", "b"}, SampleSeed: "pod-0"},
 			setup: func(f *kafkaclienttest.FakeConsumer) {
 				f.AddAssignment("a", 1)
 				f.AddTopic("a", 4)
@@ -277,10 +248,11 @@ func TestConsumerCheckErrorsAreInspectable(t *testing.T) {
 	}
 }
 
-func TestConsumerCheckAssignedOnlyDoesNotGetMetadata(t *testing.T) {
+func TestConsumerCheckAssignedTopicDoesNotGetMetadata(t *testing.T) {
 	t.Parallel()
 
 	f := kafkaclienttest.NewFakeConsumer()
+	f.AddAssignment("orders", 0, 1)
 	f.AddTopic("orders", 3)
 	if err := newCheck(t, f, ConsumerCheckConfig{ReadAccessProbe: true, Topics: []string{"orders"}}).Check(context.Background()); err != nil {
 		t.Fatalf("Check() = %v, want nil", err)
@@ -297,7 +269,7 @@ func TestConsumerCheckSampleIsDifferentAcrossReplicas(t *testing.T) {
 	for _, seed := range []string{"pod-0", "pod-1", "pod-2", "pod-3", "pod-4"} {
 		f := kafkaclienttest.NewFakeConsumer()
 		f.AddTopic("orders", 32)
-		cfg := ConsumerCheckConfig{ReadAccessProbe: true, Topics: []string{"orders"}, PartitionSelection: Sample, SampleSeed: seed, MaxPartitionsPerTopic: 3}
+		cfg := ConsumerCheckConfig{ReadAccessProbe: true, Topics: []string{"orders"}, SampleSeed: seed, MaxPartitionsPerTopic: 3}
 		if err := newCheck(t, f, cfg).Check(context.Background()); err != nil {
 			t.Fatalf("seed %q: Check() = %v, want nil", seed, err)
 		}

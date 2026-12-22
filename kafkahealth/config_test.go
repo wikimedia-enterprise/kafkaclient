@@ -14,9 +14,6 @@ func TestConsumerCheckConfigWithDefaults(t *testing.T) {
 	if got.Name != DefaultName {
 		t.Errorf("Name = %q, want %q", got.Name, DefaultName)
 	}
-	if got.PartitionSelection != DefaultPartitionSelection {
-		t.Errorf("PartitionSelection = %q, want %q", got.PartitionSelection, DefaultPartitionSelection)
-	}
 	if got.QuorumPerTopic != DefaultQuorumPerTopic {
 		t.Errorf("QuorumPerTopic = %d, want %d", got.QuorumPerTopic, DefaultQuorumPerTopic)
 	}
@@ -52,7 +49,6 @@ func TestConsumerCheckConfigWithDefaultsKeepsExplicitValues(t *testing.T) {
 		ReadAccessProbe:       true,
 		Name:                  "custom",
 		Topics:                []string{"a"},
-		PartitionSelection:    Sample,
 		MaxPartitionsPerTopic: 4,
 		QuorumPerTopic:        2,
 		SampleSeed:            "pod-1",
@@ -64,7 +60,7 @@ func TestConsumerCheckConfigWithDefaultsKeepsExplicitValues(t *testing.T) {
 	}
 	got := in.WithDefaults()
 
-	if got.Name != in.Name || got.PartitionSelection != in.PartitionSelection ||
+	if got.Name != in.Name ||
 		got.MaxPartitionsPerTopic != in.MaxPartitionsPerTopic || got.QuorumPerTopic != in.QuorumPerTopic ||
 		got.SampleSeed != in.SampleSeed || got.RequestTimeout != in.RequestTimeout ||
 		got.MaxLag != in.MaxLag || got.MinStalledChecks != in.MinStalledChecks ||
@@ -98,27 +94,18 @@ func TestConsumerCheckConfigValidate(t *testing.T) {
 			cfg:  ConsumerCheckConfig{ReadAccessProbe: true, Topics: []string{"a"}},
 		},
 		{
-			name: "assigned only with require assignment is valid",
-			cfg:  ConsumerCheckConfig{ReadAccessProbe: true, Topics: []string{"a"}, PartitionSelection: AssignedOnly, RequireAssignment: true},
+			name: "require assignment is valid",
+			cfg:  ConsumerCheckConfig{ReadAccessProbe: true, Topics: []string{"a"}, RequireAssignment: true},
 		},
 		{
-			name: "sample with seed and limit is valid",
+			name: "sample seed and limit are valid",
 			cfg: ConsumerCheckConfig{
 				ReadAccessProbe:       true,
 				Topics:                []string{"a", "b"},
-				PartitionSelection:    Sample,
 				SampleSeed:            "pod-1",
 				MaxPartitionsPerTopic: 3,
 				QuorumPerTopic:        2,
 			},
-		},
-		{
-			name: "sample with no limit is valid",
-			cfg:  ConsumerCheckConfig{ReadAccessProbe: true, Topics: []string{"a"}, PartitionSelection: Sample, SampleSeed: "pod-1"},
-		},
-		{
-			name: "assigned then sample with seed is valid",
-			cfg:  ConsumerCheckConfig{ReadAccessProbe: true, Topics: []string{"a"}, PartitionSelection: AssignedThenSample, SampleSeed: "pod-1"},
 		},
 		{
 			name: "quorum equal to max partitions is valid",
@@ -149,11 +136,6 @@ func TestConsumerCheckConfigValidate(t *testing.T) {
 			wantErr: []string{"topics[2]", `"a"`, "duplicate"},
 		},
 		{
-			name:    "unknown partition selection",
-			cfg:     ConsumerCheckConfig{ReadAccessProbe: true, Topics: []string{"a"}, PartitionSelection: "random"},
-			wantErr: []string{`"random"`, "not known"},
-		},
-		{
 			name:    "negative max partitions",
 			cfg:     ConsumerCheckConfig{ReadAccessProbe: true, Topics: []string{"a"}, MaxPartitionsPerTopic: -1},
 			wantErr: []string{"max partitions per topic", "negative"},
@@ -167,32 +149,6 @@ func TestConsumerCheckConfigValidate(t *testing.T) {
 			name:    "quorum more than max partitions",
 			cfg:     ConsumerCheckConfig{ReadAccessProbe: true, Topics: []string{"a"}, MaxPartitionsPerTopic: 2, QuorumPerTopic: 3},
 			wantErr: []string{"quorum per topic: 3", "max partitions per topic 2"},
-		},
-		{
-			name:    "sample without seed",
-			cfg:     ConsumerCheckConfig{ReadAccessProbe: true, Topics: []string{"a"}, PartitionSelection: Sample},
-			wantErr: []string{"sample seed", `"sample"`},
-		},
-		{
-			name:    "assigned then sample without seed",
-			cfg:     ConsumerCheckConfig{ReadAccessProbe: true, Topics: []string{"a"}, PartitionSelection: AssignedThenSample},
-			wantErr: []string{"sample seed", `"assigned_then_sample"`},
-		},
-		{
-			name:    "require assignment with sample",
-			cfg:     ConsumerCheckConfig{ReadAccessProbe: true, Topics: []string{"a"}, PartitionSelection: Sample, SampleSeed: "pod-1", RequireAssignment: true},
-			wantErr: []string{"require assignment"},
-		},
-		{
-			name: "require assignment with assigned then sample",
-			cfg: ConsumerCheckConfig{
-				ReadAccessProbe:    true,
-				Topics:             []string{"a"},
-				PartitionSelection: AssignedThenSample,
-				SampleSeed:         "pod-1",
-				RequireAssignment:  true,
-			},
-			wantErr: []string{"require assignment"},
 		},
 		{
 			name:    "negative request timeout",
@@ -238,11 +194,10 @@ func TestConsumerCheckConfigValidate(t *testing.T) {
 			name: "all errors are returned",
 			cfg: ConsumerCheckConfig{
 				ReadAccessProbe:       true,
-				PartitionSelection:    Sample,
 				MaxPartitionsPerTopic: -1,
 				QuorumPerTopic:        -1,
 			},
-			wantErr: []string{"at least one topic", "max partitions per topic", "quorum per topic", "sample seed"},
+			wantErr: []string{"at least one topic", "max partitions per topic", "quorum per topic"},
 		},
 	}
 

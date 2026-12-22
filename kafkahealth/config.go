@@ -6,28 +6,13 @@ import (
 	"time"
 )
 
-// PartitionSelection tells the check which partitions of a topic to examine.
-type PartitionSelection string
-
-const (
-	// AssignedOnly examines only the partitions in the consumer assignment.
-	AssignedOnly PartitionSelection = "assigned_only"
-
-	// Sample examines a deterministic sample of all partitions of the topic.
-	Sample PartitionSelection = "sample"
-
-	// AssignedThenSample examines the assigned partitions of a topic.
-	AssignedThenSample PartitionSelection = "assigned_then_sample"
-)
-
 // Default values. WithDefaults applies them to zero-value fields.
 const (
-	DefaultName               = "kafka-consumer"
-	DefaultPartitionSelection = AssignedOnly
-	DefaultQuorumPerTopic     = 1
-	DefaultRequestTimeout     = time.Second
-	DefaultMinStalledChecks   = 1
-	DefaultRebalanceTimeout   = 2 * time.Minute
+	DefaultName             = "kafka-consumer"
+	DefaultQuorumPerTopic   = 1
+	DefaultRequestTimeout   = time.Second
+	DefaultMinStalledChecks = 1
+	DefaultRebalanceTimeout = 2 * time.Minute
 )
 
 // ConsumerCheckConfig holds the settings for the Kafka consumer check.
@@ -40,16 +25,13 @@ type ConsumerCheckConfig struct {
 	// ReadAccessProbe enables the read access probe.
 	ReadAccessProbe bool
 
-	// PartitionSelection tells the check which partitions to examine.
-	PartitionSelection PartitionSelection
-
 	// MaxPartitionsPerTopic is the maximum number of partitions to examine in each topic.
 	MaxPartitionsPerTopic int
 
 	// QuorumPerTopic is the minimum number of partitions that must pass in each topic.
 	QuorumPerTopic int
 
-	// SampleSeed sets the partition sample for this replica.
+	// SampleSeed sets the partition sample for this replica (e.g. pod name).
 	SampleSeed string
 
 	// RequireAssignment makes an empty assignment unhealthy.
@@ -75,9 +57,6 @@ type ConsumerCheckConfig struct {
 func (c ConsumerCheckConfig) WithDefaults() ConsumerCheckConfig {
 	if c.Name == "" {
 		c.Name = DefaultName
-	}
-	if c.PartitionSelection == "" {
-		c.PartitionSelection = DefaultPartitionSelection
 	}
 	if c.QuorumPerTopic == 0 {
 		c.QuorumPerTopic = DefaultQuorumPerTopic
@@ -124,13 +103,6 @@ func (c ConsumerCheckConfig) Validate() error {
 		seen[topic] = struct{}{}
 	}
 
-	switch c.PartitionSelection {
-	case AssignedOnly, Sample, AssignedThenSample:
-	default:
-		errs = append(errs, fmt.Errorf("partition selection: %q is not known; use %q, %q or %q",
-			c.PartitionSelection, AssignedOnly, Sample, AssignedThenSample))
-	}
-
 	if c.MaxPartitionsPerTopic < 0 {
 		errs = append(errs, fmt.Errorf("max partitions per topic: %d is negative; use 0 for no limit", c.MaxPartitionsPerTopic))
 	}
@@ -141,16 +113,6 @@ func (c ConsumerCheckConfig) Validate() error {
 	if c.MaxPartitionsPerTopic > 0 && c.QuorumPerTopic > c.MaxPartitionsPerTopic {
 		errs = append(errs, fmt.Errorf("quorum per topic: %d is more than max partitions per topic %d",
 			c.QuorumPerTopic, c.MaxPartitionsPerTopic))
-	}
-
-	if c.usesSample() && c.SampleSeed == "" {
-		errs = append(errs, fmt.Errorf("sample seed: a seed is necessary for %q; use a value that is different on each replica, for example the pod name",
-			c.PartitionSelection))
-	}
-
-	if c.RequireAssignment && c.PartitionSelection != AssignedOnly {
-		errs = append(errs, fmt.Errorf("require assignment: valid only with %q, not with %q",
-			AssignedOnly, c.PartitionSelection))
 	}
 
 	if c.RequestTimeout < 0 {
@@ -174,9 +136,4 @@ func (c ConsumerCheckConfig) Validate() error {
 	}
 
 	return errors.Join(errs...)
-}
-
-// usesSample tells if the selection mode can use the partition sample.
-func (c ConsumerCheckConfig) usesSample() bool {
-	return c.PartitionSelection == Sample || c.PartitionSelection == AssignedThenSample
 }
